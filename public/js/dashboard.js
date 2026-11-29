@@ -236,10 +236,24 @@ function renderConditionOptions() {
 }
 
 async function loadReportOptions() {
+  els.resourceSelect.disabled = true;
+  els.conditionSelect.disabled = true;
+  els.submitButton.disabled = true;
+
+  setMessage(els.formMessage, 'Loading report options...');
   try {
     const response = await fetch('/api/report-options', { headers: { Accept: 'application/json' } });
     const data = await response.json();
-    if (!response.ok || !data.ok) throw new Error(data.message || 'Could not load the form.');
+    if (
+      !response.ok ||
+      !data.ok ||
+      !Array.isArray(data.resources) ||
+      !Array.isArray(data.conditions)
+    ) {
+      throw new Error(
+        data.message || 'Could not load the form.'
+      );
+    }
     reportOptions = data;
 
     const groups = new Map();
@@ -252,6 +266,15 @@ async function loadReportOptions() {
         <optgroup label="${escapeHtml(category)}">
           ${items.map((r) => `<option value="${r.id}">${escapeHtml(r.name)} (${escapeHtml(r.building)})</option>`).join('')}
         </optgroup>`).join('');
+          els.resourceSelect.disabled = data.resources.length === 0;
+          els.submitButton.disabled = data.resources.length === 0;
+
+          setMessage(
+            els.formMessage,
+            data.resources.length === 0
+            ? 'No active resources are available.'
+            : ''
+          );
   } catch (error) {
     els.resourceSelect.innerHTML = '<option value="">Unavailable</option>';
     setMessage(els.formMessage, error.message, 'error');
@@ -277,7 +300,11 @@ els.form.addEventListener('submit', async (event) => {
   }
 
   els.submitButton.disabled = true;
-  setMessage(els.formMessage, 'Submitting…');
+  els.resourceSelect.disabled = true;
+  els.conditionSelect.disabled = true;
+  els.commentInput.disabled = true;
+
+  setMessage(els.formMessage, 'Submitting your report...');
 
   try {
     const response = await fetch('/api/reports', {
@@ -292,15 +319,38 @@ els.form.addEventListener('submit', async (event) => {
     const data = await response.json();
     if (!response.ok || !data.ok) throw new Error(data.message || 'Could not save your report.');
 
-    // The server returns the fresh summary, so the dashboard updates without a reload.
-    renderDashboard(data.dashboard, { highlightResourceId: resourceId });
-    setMessage(els.formMessage, data.message);
     els.form.reset();
-    renderConditionOptions();
+
+    setMessage(
+      els.formMessage,
+      data.message || 'Report submitted successfully.'
+    );
+
+    try {
+      if (data.dashboard) {
+        renderDashboard(data.dashboard, {
+          highlightResourceId: resourceId
+        });
+      } else {
+        await loadDashboard();
+      }
+    } catch (refreshError) {
+      console.error('Dashboard refresh error:', refreshError);
+
+      setMessage(
+        els.message,
+        'Report saved. Dashboard information could not be refreshed.',
+        'error'
+      );
+    }
   } catch (error) {
     setMessage(els.formMessage, error.message, 'error');
   } finally {
     els.submitButton.disabled = false;
+    els.resourceSelect.disabled = false;
+    els.commentInput.disabled = false;
+
+    renderConditionOptions();
   }
 });
 
@@ -324,6 +374,8 @@ document.addEventListener('visibilitychange', () => {
     startRefresh();
   }
 });
+
+setMessage(els.message, 'Loading dashboard...');
 
 loadDashboard();
 loadReportOptions();

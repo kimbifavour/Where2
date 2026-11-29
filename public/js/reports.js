@@ -16,6 +16,7 @@ function escapeHtml(value) {
 }
 
 function formatAge(createdAt) {
+  if (!createdAt) return 'Unknown age';
   const date = new Date(createdAt);
   if (Number.isNaN(date.getTime())) return 'Unknown age';
   const minutes = Math.max(0, Math.floor((Date.now() - date.getTime()) / 60000));
@@ -32,7 +33,15 @@ async function loadReports() {
   try {
     const response = await fetch('/api/reports', { headers: { Accept: 'application/json' } });
     const data = await response.json();
-    if (!response.ok || !data.ok) throw new Error(data.message || 'Could not load reports');
+    if (
+      !response.ok ||
+      !data.ok ||
+      !Array.isArray(data.reports)
+    ) {
+      throw new Error(
+        data.message || 'Could not load reports.'
+      );
+    }
 
     if (!data.reports.length) {
       listEl.innerHTML = '<div class="empty">No recent observations are available.</div>';
@@ -77,7 +86,16 @@ listEl.addEventListener('click', async (event) => {
   const card = button.closest('[data-report-id]');
   const reportId = card.dataset.reportId;
   const vote = button.dataset.vote;
-  button.disabled = true;
+
+  const voteButtons = card.querySelectorAll('[data-vote]');
+
+  if (button.disabled) return;
+
+  voteButtons.forEach((voteButton) => {
+    voteButton.disabled = true;
+  });
+
+  setMessage('Saving your vote...');
 
   try {
     const response = await fetch(`/api/reports/${reportId}/vote`, {
@@ -101,7 +119,9 @@ listEl.addEventListener('click', async (event) => {
   } catch (error) {
     setMessage(error.message, 'error');
   } finally {
-    button.disabled = false;
+    voteButtons.forEach((voteButton) => {
+      voteButton.disabled = false;
+    });
   }
 });
 

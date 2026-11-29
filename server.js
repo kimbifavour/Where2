@@ -3,7 +3,7 @@ const session = require('express-session');
 const path = require('path');
 const dotenv = require('dotenv');
 const authRoutes = require('./authRoutes/auth');
-const { testConnection, query } = require('./db/database');
+const { testConnection, query, pool } = require('./db/database');
 
 dotenv.config();
 
@@ -89,40 +89,92 @@ const fallbackResources = [
 ];
 
 async function fetchResourcesFromDb() {
-  try {
-    const [rows] = await query(`
-      SELECT r.id,
-             r.name,
-             r.building,
-             r.floor,
-             r.description,
-             r.capacity,
-             r.features,
-             c.name AS category_name,
-             c.condition_label,
-             co.label AS latest_condition,
-             rep.comment AS latest_comment
-      FROM resources r
-      JOIN categories c ON c.id = r.category_id
-      LEFT JOIN (
-        SELECT report.resource_id, report.condition_id, report.comment, report.created_at
-        FROM reports report
-        INNER JOIN (
-          SELECT resource_id, MAX(created_at) AS created_at
-          FROM reports
-          GROUP BY resource_id
-        ) latest ON latest.resource_id = report.resource_id AND latest.created_at = report.created_at
-      ) rep ON rep.resource_id = r.id
-      LEFT JOIN condition_options co ON co.id = rep.condition_id
-      WHERE r.is_active = TRUE
-      ORDER BY r.name ASC
-    `);
+  const [rows] = await query(`
+    SELECT
+      r.id,
+      r.name,
+      r.building,
+      r.floor,
+      r.description,
+      r.capacity,
+      r.features,
+      c.name AS category_name,
+      c.condition_label,
+      rp.id AS report_id,
+      rp.comment AS report_comment,
+      co.label AS condition_name,
+      co.score AS condition_score,
+      TIMESTAMPDIFF(
+        SECOND, rp.created_at, NOW()
+      ) / 60 AS age_minutes,
+      COALESCE(v.confirm_count, 0) AS confirms,
+      COALESCE(v.dispute_count, 0) AS disputes
+    FROM resources r
+    JOIN categories c
+      ON c.id = r.category_id
+    LEFT JOIN reports rp
+      ON rp.resource_id = r.id
+      AND rp.is_hidden = FALSE
+      AND rp.created_at >= NOW() - INTERVAL ? MINUTE
+      AND rp.created_at <= NOW()
+    LEFT JOIN condition_options co
+      ON co.id = rp.condition_id
+    LEFT JOIN (
+      SELECT
+        report_id,
+        SUM(vote = 'confirm') AS confirm_count,
+        SUM(vote = 'dispute') AS dispute_count
+      FROM report_votes
+      GROUP BY report_id
+    ) v ON v.report_id = rp.id
+    WHERE r.is_active = TRUE
+    ORDER BY r.name ASC, rp.created_at DESC, rp.id DESC
+  `, [ACTIVE_REPORT_MINUTES]);
 
-    return rows;
-  } catch (error) {
-    console.warn('Database read failed, using fallback data. Error:', error.message);
-    return fallbackResources;
+  const groupedResources = new Map();
+
+  for (const row of rows) {
+    if (!groupedResources.has(row.id)) {
+      groupedResources.set(row.id, {
+        id: row.id,
+        name: row.name,
+        building: row.building,
+        floor: row.floor,
+        description: row.description,
+        capacity: row.capacity,
+        features: row.features,
+        category_name: row.category_name,
+        condition_label: row.condition_label,
+        observations: [],
+      });
+    }
+
+    if (row.report_id !== null) {
+      groupedResources.get(row.id).observations.push(row);
+    }
   }
+
+  return Array.from(groupedResources.values()).map(
+    (resource) => {
+      const { observations, ...details } = resource;
+
+      const score = calculateWeightedScore(observations);
+      const latestReport = observations[0];
+
+      return {
+        ...details,
+        avg_score: score,
+        status: statusFromScore(score),
+        report_count: observations.length,
+        latest_condition: latestReport
+          ? latestReport.condition_name
+          : null,
+        latest_comment: latestReport
+          ? latestReport.report_comment
+          : null,
+      };
+    }
+  );
 }
 
 app.get('/health', (req, res) => {
@@ -134,24 +186,42 @@ app.get('/api/health', async (req, res) => {
   res.json({ ok: true, database: databaseReady });
 });
 
-app.get('/api/resources', async (req, res) => {
-  const resources = await fetchResourcesFromDb();
-  res.json({ ok: true, resources });
-});
-
-app.get('/api/categories', async (req, res) => {
+app.get('/api/resources', requireSession, async (req, res) => {
   try {
-    const [rows] = await query('SELECT id, code, name, condition_label FROM categories ORDER BY name ASC');
-    res.json({ ok: true, categories: rows });
-  } catch (error) {
+    const resources = await fetchResourcesFromDb();
+
     res.json({
       ok: true,
-      categories: [
-        { id: 1, code: 'study_area', name: 'Study Area', condition_label: 'Noise / crowd level' },
-        { id: 2, code: 'computer_lab', name: 'Computer Lab', condition_label: 'Computer availability' },
-        { id: 3, code: 'printer', name: 'Printer', condition_label: 'Printer status' },
-        { id: 4, code: 'cafeteria', name: 'Cafeteria', condition_label: 'Waiting time' },
-      ],
+      resources
+    });
+  } catch (error) {
+    console.error('Resources error:', error);
+
+    res.status(503).json({
+      ok: false,
+      message: 'Campus resources are unavailable right now.'
+    });
+  }
+});
+
+app.get('/api/categories', requireSession, async (req, res) => {
+  try {
+    const [rows] = await query(`
+      SELECT id, code, name, condition_label
+      FROM categories
+      ORDER BY name ASC
+    `);
+
+    res.json({
+      ok: true,
+      categories: rows
+    });
+  } catch (error) {
+    console.error('Categories error:', error);
+
+    res.status(503).json({
+      ok: false,
+      message: 'Resource categories are unavailable right now.'
     });
   }
 });
@@ -169,7 +239,7 @@ app.get('/api/reports', requireSession, async (req, res) => {
       SELECT rp.id,
              rp.resource_id,
              rp.comment,
-             rp.created_at,
+             UNIX_TIMESTAMP(rp.created_at) AS report_epoch,
              rp.user_id,
              r.name AS resource_name,
              r.building,
@@ -194,6 +264,9 @@ app.get('/api/reports', requireSession, async (req, res) => {
 
     const reports = rows.map((report) => ({
       ...report,
+      created_at: report.report_epoch == null
+        ? null
+        : new Date(Number(report.report_epoch) * 1000).toISOString(),
       confirm_count: Number(report.confirm_count || 0),
       dispute_count: Number(report.dispute_count || 0),
       is_own_report: Number(report.user_id) === Number(req.session.user.id),
@@ -278,71 +351,143 @@ function statusFromScore(score) {
   return 'unfavorable';
 }
 
+function calculateReportWeight(ageMinutes, confirms = 0, disputes = 0) {
+  const age = Math.max(0, Number(ageMinutes) || 0);
+  const confirmCount = Math.max(0, Number(confirms) || 0);
+  const disputeCount = Math.max(0, Number(disputes) || 0);
+
+  const freshnessWeight = 1 / (1 + age / 30);
+  const voteWeight = (1 + confirmCount) / (1 + disputeCount);
+
+  return freshnessWeight * voteWeight;
+}
+
+function calculateWeightedScore(observations) {
+  let weightedTotal = 0;
+  let totalWeight = 0;
+
+  for (const observation of observations) {
+    if (
+      observation.condition_score == null ||
+      observation.age_minutes == null
+    ) {
+      continue;
+    }
+
+    const score = Number(observation.condition_score);
+    const age = Number(observation.age_minutes);
+
+    if (
+      !Number.isFinite(score) ||
+      !Number.isFinite(age) ||
+      score < 0 ||
+      score > 100 ||
+      age < 0 ||
+      age > ACTIVE_REPORT_MINUTES
+    ) {
+      continue;
+    }
+
+    const weight = calculateReportWeight(
+      age,
+      observation.confirms,
+      observation.disputes
+    );
+
+    weightedTotal += score * weight;
+    totalWeight += weight;
+  }
+
+  return totalWeight > 0
+    ? Math.round(weightedTotal / totalWeight)
+    : null;
+}
+
 async function buildDashboardSummary() {
-  const [[counts]] = await query(`
-    SELECT
-      (SELECT COUNT(*) FROM resources WHERE is_active = TRUE) AS active_resources,
-      (SELECT COUNT(*)
-         FROM reports rp
-         JOIN resources r ON r.id = rp.resource_id AND r.is_active = TRUE
-        WHERE rp.is_hidden = FALSE
-          AND rp.created_at >= NOW() - INTERVAL ? MINUTE) AS active_reports,
-      (SELECT COUNT(DISTINCT rp.resource_id)
-         FROM reports rp
-         JOIN resources r ON r.id = rp.resource_id AND r.is_active = TRUE
-        WHERE rp.is_hidden = FALSE
-          AND rp.created_at >= NOW() - INTERVAL ? MINUTE) AS observed_resources
-  `, [ACTIVE_REPORT_MINUTES, ACTIVE_REPORT_MINUTES]);
-
   const [rows] = await query(`
-    SELECT r.id,
-           r.name,
-           r.building,
-           c.name AS category_name,
-           act.report_count,
-           act.avg_score,
-           act.last_report_at,
-           (SELECT co.label
-              FROM reports lr
-              JOIN condition_options co ON co.id = lr.condition_id
-             WHERE lr.resource_id = r.id
-               AND lr.is_hidden = FALSE
-               AND lr.created_at >= NOW() - INTERVAL ? MINUTE
-             ORDER BY lr.created_at DESC, lr.id DESC
-             LIMIT 1) AS latest_condition
+    SELECT
+      r.id,
+      r.name,
+      r.building,
+      c.name AS category_name,
+      rp.id AS report_id,
+      co.label AS condition_name,
+      co.score AS condition_score,
+      UNIX_TIMESTAMP(rp.created_at) AS report_epoch,
+      TIMESTAMPDIFF(
+        SECOND, rp.created_at, NOW()
+      ) / 60 AS age_minutes,
+      COALESCE(v.confirm_count, 0) AS confirms,
+      COALESCE(v.dispute_count, 0) AS disputes
     FROM resources r
-    JOIN categories c ON c.id = r.category_id
+    JOIN categories c
+      ON c.id = r.category_id
+    LEFT JOIN reports rp
+      ON rp.resource_id = r.id
+      AND rp.is_hidden = FALSE
+      AND rp.created_at >= NOW() - INTERVAL ? MINUTE
+      AND rp.created_at <= NOW()
+    LEFT JOIN condition_options co
+      ON co.id = rp.condition_id
     LEFT JOIN (
-      SELECT rp.resource_id,
-             COUNT(*) AS report_count,
-             AVG(co.score) AS avg_score,
-             MAX(rp.created_at) AS last_report_at
-      FROM reports rp
-      JOIN condition_options co ON co.id = rp.condition_id
-      WHERE rp.is_hidden = FALSE
-        AND rp.created_at >= NOW() - INTERVAL ? MINUTE
-      GROUP BY rp.resource_id
-    ) act ON act.resource_id = r.id
+      SELECT
+        report_id,
+        SUM(vote = 'confirm') AS confirm_count,
+        SUM(vote = 'dispute') AS dispute_count
+      FROM report_votes
+      GROUP BY report_id
+    ) v ON v.report_id = rp.id
     WHERE r.is_active = TRUE
-    ORDER BY c.name ASC, r.name ASC
-  `, [ACTIVE_REPORT_MINUTES, ACTIVE_REPORT_MINUTES]);
+    ORDER BY c.name ASC, r.name ASC,
+             rp.created_at DESC, rp.id DESC
+  `, [ACTIVE_REPORT_MINUTES]);
 
-  const resources = rows.map((row) => {
-    const avgScore = row.avg_score === null ? null : Math.round(Number(row.avg_score));
-    return {
-      id: row.id,
-      name: row.name,
-      building: row.building,
-      category_name: row.category_name,
-      report_count: Number(row.report_count || 0),
-      avg_score: avgScore,
-      status: statusFromScore(avgScore),
-      latest_condition: row.latest_condition,
-      last_report_at: row.last_report_at,
-    };
-  });
+  const groupedResources = new Map();
+
+  for (const row of rows) {
+    if (!groupedResources.has(row.id)) {
+      groupedResources.set(row.id, {
+        id: row.id,
+        name: row.name,
+        building: row.building,
+        category_name: row.category_name,
+        observations: [],
+      });
+    }
+
+    if (row.report_id !== null) {
+      groupedResources.get(row.id).observations.push(row);
+    }
+  }
+
+  const resources = Array.from(groupedResources.values()).map(
+    (resource) => {
+      const observations = resource.observations;
+      const avgScore = calculateWeightedScore(observations);
+      const latestReport = observations[0];
+
+      return {
+        id: resource.id,
+        name: resource.name,
+        building: resource.building,
+        category_name: resource.category_name,
+        report_count: observations.length,
+        avg_score: avgScore,
+        status: statusFromScore(avgScore),
+        latest_condition: latestReport
+          ? latestReport.condition_name
+          : null,
+        last_report_at: latestReport
+          ? new Date(
+              Number(latestReport.report_epoch) * 1000
+            ).toISOString()
+          : null,
+      };
+    }
+  );
 
   const byCategory = new Map();
+
   resources.forEach((resource) => {
     if (!byCategory.has(resource.category_name)) {
       byCategory.set(resource.category_name, {
@@ -353,22 +498,42 @@ async function buildDashboardSummary() {
         unknown: 0,
       });
     }
+
     byCategory.get(resource.category_name)[resource.status] += 1;
   });
 
-  const byRecency = (a, b) => new Date(b.last_report_at) - new Date(a.last_report_at);
+  const byRecency = (a, b) =>
+    new Date(b.last_report_at) - new Date(a.last_report_at);
 
   return {
     active_window_minutes: ACTIVE_REPORT_MINUTES,
     generated_at: new Date().toISOString(),
+
     counts: {
-      active_resources: Number(counts.active_resources || 0),
-      active_reports: Number(counts.active_reports || 0),
-      observed_resources: Number(counts.observed_resources || 0),
+      active_resources: resources.length,
+
+      active_reports: resources.reduce(
+        (total, resource) => total + resource.report_count,
+        0
+      ),
+
+      observed_resources: resources.filter(
+        (resource) => resource.report_count > 0
+      ).length,
     },
-    recent: resources.filter((r) => r.report_count > 0).sort(byRecency),
-    favorable: resources.filter((r) => r.status === 'favorable').sort(byRecency),
-    unfavorable: resources.filter((r) => r.status === 'unfavorable').sort(byRecency),
+
+    recent: resources
+      .filter((r) => r.report_count > 0)
+      .sort(byRecency),
+
+    favorable: resources
+      .filter((r) => r.status === 'favorable')
+      .sort(byRecency),
+
+    unfavorable: resources
+      .filter((r) => r.status === 'unfavorable')
+      .sort(byRecency),
+
     by_category: Array.from(byCategory.values()),
   };
 }
@@ -440,26 +605,12 @@ app.get('/api/campus-map', requireSession, async (req, res) => {
       if (!resources.has(row.resource_id)) {
         resources.set(row.resource_id, {
           building: row.building,
-          totalWeight: 0,
-          weightedScore: 0,
+          observations: [],
         });
       }
 
-      const resource = resources.get(row.resource_id);
-
       if (row.report_id !== null) {
-        const freshnessWeight =
-          1 / (1 + Number(row.age_minutes) / 30);
-
-        const voteWeight =
-          (1 + Number(row.confirms)) /
-          (1 + Number(row.disputes));
-
-        const weight = freshnessWeight * voteWeight;
-
-        resource.totalWeight += weight;
-        resource.weightedScore +=
-          Number(row.condition_score) * weight;
+        resources.get(row.resource_id).observations.push(row);
       }
     }
 
@@ -479,11 +630,11 @@ app.get('/api/campus-map', requireSession, async (req, res) => {
 
       building.resourceCount++;
 
-      if (resource.totalWeight > 0) {
-        building.observedResources++;
+      const resourceScore = calculateWeightedScore(resource.observations);
 
-        building.totalScore +=
-          resource.weightedScore / resource.totalWeight;
+      if (resourceScore !== null) {
+        building.observedResources++;
+        building.totalScore += resourceScore;
       }
     }
 
@@ -614,14 +765,11 @@ app.get('/api/recommendations', requireSession, async (req, res) => {
       const resource = grouped.get(row.id);
 
       if (row.report_id !== null) {
-        const freshnessWeight =
-          1 / (1 + Number(row.age_minutes) / 30);
-
-        const voteWeight =
-          (1 + Number(row.confirms)) /
-          (1 + Number(row.disputes));
-
-        const weight = freshnessWeight * voteWeight;
+        const weight = calculateReportWeight(
+          row.age_minutes,
+          row.confirms,
+          row.disputes
+        );
 
         const match = 100 - Math.abs(
           Number(row.condition_score) -
@@ -678,50 +826,173 @@ app.post('/api/reports', requireSession, async (req, res) => {
   const resourceId = Number(body.resource_id);
   const conditionId = Number(body.condition_id);
   const comment = String(body.comment || '').trim();
+  const userId = req.session.user.id;
 
   if (!Number.isInteger(resourceId) || resourceId < 1) {
-    return res.status(400).json({ ok: false, message: 'Please choose a resource.' });
+    return res.status(400).json({
+      ok: false,
+      message: 'Please choose a resource.',
+    });
   }
+
   if (!Number.isInteger(conditionId) || conditionId < 1) {
-    return res.status(400).json({ ok: false, message: 'Please choose a condition.' });
+    return res.status(400).json({
+      ok: false,
+      message: 'Please choose a condition.',
+    });
   }
+
   if (comment.length > 500) {
-    return res.status(400).json({ ok: false, message: 'Comments can be at most 500 characters.' });
+    return res.status(400).json({
+      ok: false,
+      message: 'Comments can be at most 500 characters.',
+    });
   }
+
+  let connection;
+  let reportId;
 
   try {
-    const [resources] = await query(
-      'SELECT id, category_id FROM resources WHERE id = ? AND is_active = TRUE',
-      [resourceId]
-    );
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    const [users] = await connection.execute(`
+      SELECT id
+      FROM users
+      WHERE id = ?
+      FOR UPDATE
+    `, [userId]);
+
+    if (!users.length) {
+      await connection.rollback();
+
+      return res.status(401).json({
+        ok: false,
+        message: 'Please sign in again.',
+      });
+    }
+
+    const [resources] = await connection.execute(`
+      SELECT id, category_id
+      FROM resources
+      WHERE id = ? AND is_active = TRUE
+    `, [resourceId]);
+
+    if (!resources.length) {
+      await connection.rollback();
+
+      return res.status(404).json({
+        ok: false,
+        message: 'That resource is not available.',
+      });
+    }
+
     const resource = resources[0];
-    if (!resource) {
-      return res.status(404).json({ ok: false, message: 'That resource is not available.' });
-    }
 
-    const [conditions] = await query(
-      'SELECT id FROM condition_options WHERE id = ? AND category_id = ?',
-      [conditionId, resource.category_id]
-    );
+    const [conditions] = await connection.execute(`
+      SELECT id
+      FROM condition_options
+      WHERE id = ? AND category_id = ?
+    `, [conditionId, resource.category_id]);
+
     if (!conditions.length) {
-      return res.status(400).json({ ok: false, message: 'That condition does not apply to this resource.' });
+      await connection.rollback();
+
+      return res.status(400).json({
+        ok: false,
+        message: 'That condition does not apply to this resource.',
+      });
     }
 
-    const [result] = await query(`
-      INSERT INTO reports (user_id, resource_id, category_id, condition_id, comment)
-      VALUES (?, ?, ?, ?, ?)
-    `, [req.session.user.id, resourceId, resource.category_id, conditionId, comment || null]);
+    const [recentReports] = await connection.execute(`
+      SELECT
+        CEIL(
+          TIMESTAMPDIFF(
+            SECOND,
+            NOW(),
+            DATE_ADD(created_at, INTERVAL 10 MINUTE)
+          ) / 60
+        ) AS remaining_minutes
+      FROM reports
+      WHERE user_id = ?
+        AND resource_id = ?
+        AND created_at > NOW() - INTERVAL 10 MINUTE
+      ORDER BY created_at DESC
+      LIMIT 1
+      FOR UPDATE
+    `, [userId, resourceId]);
 
-    res.status(201).json({
-      ok: true,
-      report_id: result.insertId,
-      message: 'Thanks! Your report was added.',
-      dashboard: await buildDashboardSummary(),
-    });
+    if (recentReports.length > 0) {
+      const minutes = Math.max(
+        1,
+        Number(recentReports[0].remaining_minutes)
+      );
+
+      await connection.rollback();
+
+      return res.status(429).json({
+        ok: false,
+        message: `You recently reported this resource. Please wait approximately ${minutes} more minute(s) before submitting another report.`,
+      });
+    }
+
+    const [result] = await connection.execute(`
+      INSERT INTO reports (
+        user_id,
+        resource_id,
+        category_id,
+        condition_id,
+        comment
+      )
+      VALUES (?, ?, ?, ?, ?)
+    `, [
+      userId,
+      resourceId,
+      resource.category_id,
+      conditionId,
+      comment || null,
+    ]);
+
+    reportId = result.insertId;
+
+    await connection.commit();
+
   } catch (error) {
+    if (connection) {
+      try {
+        await connection.rollback();
+      } catch (rollbackError) {
+        console.error('Rollback error:', rollbackError);
+      }
+    }
+
     console.error('Create report error:', error);
-    res.status(500).json({ ok: false, message: 'Could not save your report.' });
+
+    return res.status(500).json({
+      ok: false,
+      message: 'Could not save your report.',
+    });
+
+  } finally {
+    if (connection) {
+      connection.release();
+    }
   }
+
+  let dashboard = null;
+
+  try {
+    dashboard = await buildDashboardSummary();
+  } catch (error) {
+    console.error('Dashboard refresh error:', error);
+  }
+
+  res.status(201).json({
+    ok: true,
+    report_id: reportId,
+    message: 'Thanks! Your report was added.',
+    dashboard,
+  });
 });
 
 function renderAuthPage(res, req, page, title) {
@@ -827,26 +1098,7 @@ app.get('/resources/:resourceId', async (req, res) => {
       ORDER BY rp.created_at DESC, rp.id DESC
     `, [resourceId, ACTIVE_REPORT_MINUTES]);
 
-    let totalWeight = 0;
-    let weightedScore = 0;
-
-    for (const report of reports) {
-      const freshnessWeight =
-        1 / (1 + Number(report.age_minutes) / 30);
-
-      const voteWeight =
-        (1 + Number(report.confirms)) /
-        (1 + Number(report.disputes));
-
-      const weight = freshnessWeight * voteWeight;
-
-      totalWeight += weight;
-      weightedScore += Number(report.condition_score) * weight;
-    }
-
-    const score = totalWeight > 0
-      ? Math.round(weightedScore / totalWeight)
-      : null;
+    const score = calculateWeightedScore(reports);
 
     const [conditions] = await query(`
       SELECT id, label
