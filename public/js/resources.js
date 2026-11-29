@@ -6,6 +6,16 @@ const countEl = document.querySelector('#count');
 
 let allResources = [];
 let selectedBuilding = '';
+let resourcesLoaded = false;
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#039;');
+}
 
 function setMessage(text, tone = 'info') {
   messageEl.textContent = text;
@@ -13,11 +23,15 @@ function setMessage(text, tone = 'info') {
 }
 
 function renderCategoryOptions(categories) {
-  const options = ['<option value="">All categories</option>'];
+  categorySelect.replaceChildren(
+    new Option('All categories', '')
+  );
+
   categories.forEach((category) => {
-    options.push(`<option value="${category.name}">${category.name}</option>`);
+    categorySelect.add(
+      new Option(category.name, category.name)
+    );
   });
-  categorySelect.innerHTML = options.join('');
 }
 
 function getFilteredResources() {
@@ -35,53 +49,151 @@ function getFilteredResources() {
 }
 
 function renderResources() {
+  if (!resourcesLoaded) {
+    return;
+  }
+
   const filtered = getFilteredResources();
-  countEl.textContent = `${filtered.length} result${filtered.length === 1 ? '' : 's'}`;
+
+  countEl.textContent =
+    `${filtered.length} result${filtered.length === 1 ? '' : 's'}`;
 
   if (!filtered.length) {
-    listEl.innerHTML = '<div class="empty">No resources match your filter.</div>';
+    listEl.innerHTML =
+      '<div class="empty">No resources match your filter.</div>';
     return;
   }
 
   listEl.innerHTML = filtered.map((resource) => `
     <article class="resource-card">
-      <span class="badge">${resource.category_name || 'Resource'}</span>
+
+      <span class="badge">
+        ${escapeHtml(resource.category_name || 'Resource')}
+      </span>
+
       <h2>
         <a href="/resources/${Number(resource.id)}">
-          ${resource.name}
+          ${escapeHtml(resource.name)}
         </a>
       </h2>
-      <p class="meta"><strong>Building:</strong> ${resource.building || 'N/A'}</p>
-      <p class="meta"><strong>Floor:</strong> ${resource.floor || 'N/A'}</p>
-      <p class="meta"><strong>Capacity:</strong> ${resource.capacity || 'N/A'}</p>
-      <p class="meta"><strong>Features:</strong> ${resource.features || 'N/A'}</p>
-      <p>${resource.description || 'No description available.'}</p>
-      <p class="meta"><strong>Latest status:</strong> ${resource.latest_condition || 'Unknown'}</p>
-      <p class="meta"><strong>Recent comment:</strong> ${resource.latest_comment || 'No recent report'}</p>
+
+      <p class="meta">
+        <strong>Building:</strong>
+        ${escapeHtml(resource.building || 'N/A')}
+      </p>
+
+      <p class="meta">
+        <strong>Floor:</strong>
+        ${escapeHtml(resource.floor || 'N/A')}
+      </p>
+
+      <p class="meta">
+        <strong>Capacity:</strong>
+        ${escapeHtml(resource.capacity ?? 'N/A')}
+      </p>
+
+      <p class="meta">
+        <strong>Features:</strong>
+        ${escapeHtml(resource.features || 'N/A')}
+      </p>
+
+      <p>
+        ${escapeHtml(resource.description || 'No description available.')}
+      </p>
+
+      <p class="meta">
+        <strong>Estimated status:</strong>
+        ${escapeHtml({
+          favorable: 'Favorable',
+          moderate: 'Moderate',
+          unfavorable: 'Unfavorable',
+          unknown: 'Unknown'
+        }[resource.status] || 'Unknown')}
+      </p>
+
+      <p class="meta">
+        <strong>Latest status:</strong>
+        ${escapeHtml(resource.latest_condition || 'Unknown')}
+      </p>
+
+      <p class="meta">
+        <strong>Recent comment:</strong>
+        ${escapeHtml(resource.latest_comment || 'No recent report')}
+      </p>
+
     </article>
   `).join('');
 }
 
 async function loadResources() {
+  resourcesLoaded = false;
+  allResources = [];
+
+  setMessage('Loading campus resources...');
+
+  countEl.textContent = '';
+
+  listEl.innerHTML =
+    '<div class="empty">Loading campus resources...</div>';
+
+  qInput.disabled = true;
+  categorySelect.disabled = true;
+
   try {
-    const resourceResponse = await fetch('/api/resources');
-    const categoryResponse = await fetch('/api/categories');
+    const [resourceResponse, categoryResponse] =
+      await Promise.all([
+        fetch('/api/resources'),
+        fetch('/api/categories')
+      ]);
 
     const resourceData = await resourceResponse.json();
     const categoryData = await categoryResponse.json();
 
-    if (!resourceData.ok || !Array.isArray(resourceData.resources)) {
-      throw new Error('Failed to load resources');
+    if (
+      !resourceResponse.ok ||
+      !resourceData.ok ||
+      !Array.isArray(resourceData.resources)
+    ) {
+      throw new Error(
+        resourceData.message || 'Failed to load resources.'
+      );
+    }
+
+    if (
+      !categoryResponse.ok ||
+      !categoryData.ok ||
+      !Array.isArray(categoryData.categories)
+    ) {
+      throw new Error(
+        categoryData.message || 'Failed to load categories.'
+      );
     }
 
     allResources = resourceData.resources;
-    renderCategoryOptions(categoryData.categories || []);
+
+    renderCategoryOptions(categoryData.categories);
+
+    resourcesLoaded = true;
+
     renderResources();
+
     setMessage('');
+
+    qInput.disabled = false;
+    categorySelect.disabled = false;
+
   } catch (error) {
-    console.error(error);
-    setMessage('Could not load resources. Please try again later.', 'error');
-    listEl.innerHTML = '<div class="empty">Unable to load campus resources right now.</div>';
+    console.error('Resources loading error:', error);
+
+    setMessage(
+      'Could not load resources. Please try again later.',
+      'error'
+    );
+
+    countEl.textContent = '';
+
+    listEl.innerHTML =
+      '<div class="empty">Unable to load campus resources right now.</div>';
   }
 }
 
@@ -193,7 +305,11 @@ async function loadCampusMap() {
     const response = await fetch('/api/campus-map');
     const data = await response.json();
 
-    if (!response.ok || !data.ok) {
+    if (
+      !response.ok ||
+      !data.ok ||
+      !Array.isArray(data.buildings)
+    ) {
       throw new Error('Could not load campus map.');
     }
 

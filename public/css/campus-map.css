@@ -1,6 +1,6 @@
 #mapHost.campus-map {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
   gap: 1.25rem;
   padding: 1.5rem;
   margin: 1rem 0;
@@ -24,7 +24,8 @@
   font: inherit;
   cursor: pointer;
   text-align: center;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  min-width: 0;
   box-shadow: 0 3px 6px rgba(0, 0, 0, 0.08);
 }
 
@@ -70,6 +71,13 @@
   font-weight: 700;
 }
 
+.building-name,
+.building-count,
+.building-status {
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+
 .building-count,
 .building-status {
   font-size: 0.8rem;
@@ -103,9 +111,8 @@
   color: #5d6c80;
 }
 
-@media (max-width: 680px) {
+@media (max-width: 950px) {
   #mapHost.campus-map {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.75rem;
     padding: 0.75rem;
   }
