@@ -401,6 +401,123 @@ app.get('/api/report-options', requireSession, async (req, res) => {
   }
 });
 
+app.get('/api/campus-map', requireSession, async (req, res) => {
+  try {
+    const [rows] = await query(`
+      SELECT
+        r.id AS resource_id,
+        r.building,
+        rp.id AS report_id,
+        co.score AS condition_score,
+        TIMESTAMPDIFF(
+          SECOND, rp.created_at, NOW()
+        ) / 60 AS age_minutes,
+        COALESCE(v.confirm_count, 0) AS confirms,
+        COALESCE(v.dispute_count, 0) AS disputes
+      FROM resources r
+      LEFT JOIN reports rp
+        ON rp.resource_id = r.id
+        AND rp.is_hidden = FALSE
+        AND rp.created_at >= NOW() - INTERVAL ? MINUTE
+        AND rp.created_at <= NOW()
+      LEFT JOIN condition_options co
+        ON co.id = rp.condition_id
+      LEFT JOIN (
+        SELECT
+          report_id,
+          SUM(vote = 'confirm') AS confirm_count,
+          SUM(vote = 'dispute') AS dispute_count
+        FROM report_votes
+        GROUP BY report_id
+      ) v ON v.report_id = rp.id
+      WHERE r.is_active = TRUE
+      ORDER BY r.building, r.id
+    `, [ACTIVE_REPORT_MINUTES]);
+
+    const resources = new Map();
+
+    for (const row of rows) {
+      if (!resources.has(row.resource_id)) {
+        resources.set(row.resource_id, {
+          building: row.building,
+          totalWeight: 0,
+          weightedScore: 0,
+        });
+      }
+
+      const resource = resources.get(row.resource_id);
+
+      if (row.report_id !== null) {
+        const freshnessWeight =
+          1 / (1 + Number(row.age_minutes) / 30);
+
+        const voteWeight =
+          (1 + Number(row.confirms)) /
+          (1 + Number(row.disputes));
+
+        const weight = freshnessWeight * voteWeight;
+
+        resource.totalWeight += weight;
+        resource.weightedScore +=
+          Number(row.condition_score) * weight;
+      }
+    }
+
+    const buildings = new Map();
+
+    for (const resource of resources.values()) {
+      if (!buildings.has(resource.building)) {
+        buildings.set(resource.building, {
+          name: resource.building,
+          resourceCount: 0,
+          observedResources: 0,
+          totalScore: 0,
+        });
+      }
+
+      const building = buildings.get(resource.building);
+
+      building.resourceCount++;
+
+      if (resource.totalWeight > 0) {
+        building.observedResources++;
+
+        building.totalScore +=
+          resource.weightedScore / resource.totalWeight;
+      }
+    }
+
+    const results = [...buildings.values()].map(building => {
+      const score = building.observedResources > 0
+        ? Math.round(
+            building.totalScore / building.observedResources
+          )
+        : null;
+
+      return {
+        name: building.name,
+        resourceCount: building.resourceCount,
+        observedResources: building.observedResources,
+        score,
+        status: statusFromScore(score),
+      };
+    });
+
+    res.json({
+      ok: true,
+      buildings: results,
+    });
+
+  } catch (error) {
+    console.error('Campus map error:', error);
+
+    res.status(500).json({
+      ok: false,
+      message: 'Could not load campus map information.',
+    });
+  }
+});
+
 app.get('/api/recommendations', requireSession, async (req, res) => {
   const categoryId = Number(req.query.category_id);
   const conditionId = Number(req.query.condition_id);
@@ -643,6 +760,118 @@ app.get('/resources', (req, res) => {
     return res.redirect('/login');
   }
   res.render('resources', { title: 'Resources', user: req.session.user });
+});
+
+app.get('/resources/:resourceId', async (req, res) => {
+  if (!req.session.user) {
+    return res.redirect('/login');
+  }
+
+  const resourceId = Number(req.params.resourceId);
+
+  if (!Number.isInteger(resourceId) || resourceId < 1) {
+    return res.status(404).send('Resource not found.');
+  }
+
+  try {
+    const [resources] = await query(`
+      SELECT
+        r.id,
+        r.name,
+        r.building,
+        r.floor,
+        r.description,
+        r.capacity,
+        r.features,
+        r.category_id,
+        c.name AS category_name,
+        c.condition_label
+      FROM resources r
+      JOIN categories c ON c.id = r.category_id
+      WHERE r.id = ? AND r.is_active = TRUE
+    `, [resourceId]);
+
+    if (!resources.length) {
+      return res.status(404).send('Resource not found.');
+    }
+
+    const resource = resources[0];
+
+    const [reports] = await query(`
+      SELECT
+        rp.id,
+        co.label AS condition_name,
+        co.score AS condition_score,
+        rp.comment,
+        u.name AS reporter_name,
+        TIMESTAMPDIFF(
+          SECOND, rp.created_at, NOW()
+        ) / 60 AS age_minutes,
+        COALESCE(v.confirm_count, 0) AS confirms,
+        COALESCE(v.dispute_count, 0) AS disputes
+      FROM reports rp
+      JOIN condition_options co ON co.id = rp.condition_id
+      JOIN users u ON u.id = rp.user_id
+      LEFT JOIN (
+        SELECT
+          report_id,
+          SUM(vote = 'confirm') AS confirm_count,
+          SUM(vote = 'dispute') AS dispute_count
+        FROM report_votes
+        GROUP BY report_id
+      ) v ON v.report_id = rp.id
+      WHERE rp.resource_id = ?
+        AND rp.is_hidden = FALSE
+        AND rp.created_at >= NOW() - INTERVAL ? MINUTE
+        AND rp.created_at <= NOW()
+      ORDER BY rp.created_at DESC, rp.id DESC
+    `, [resourceId, ACTIVE_REPORT_MINUTES]);
+
+    let totalWeight = 0;
+    let weightedScore = 0;
+
+    for (const report of reports) {
+      const freshnessWeight =
+        1 / (1 + Number(report.age_minutes) / 30);
+
+      const voteWeight =
+        (1 + Number(report.confirms)) /
+        (1 + Number(report.disputes));
+
+      const weight = freshnessWeight * voteWeight;
+
+      totalWeight += weight;
+      weightedScore += Number(report.condition_score) * weight;
+    }
+
+    const score = totalWeight > 0
+      ? Math.round(weightedScore / totalWeight)
+      : null;
+
+    const [conditions] = await query(`
+      SELECT id, label
+      FROM condition_options
+      WHERE category_id = ?
+      ORDER BY sort_order
+    `, [resource.category_id]);
+
+    res.render('resource-details', {
+      title: resource.name,
+      user: req.session.user,
+      resource,
+      reports,
+      conditions,
+      score,
+      status: statusFromScore(score),
+    });
+
+  } catch (error) {
+    console.error('Resource details error:', error);
+
+    res.status(500).send(
+      'Could not load resource details. Please try again later.'
+    );
+  }
 });
 
 app.get('/dashboard', (req, res) => {

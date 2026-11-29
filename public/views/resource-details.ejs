@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= title %> · Where 2</title>
+  <link rel="stylesheet" href="/css/styles.css">
+  <link rel="stylesheet" href="/css/resources.css">
+  <link rel="stylesheet" href="/css/resource-details.css">
+</head>
+
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <strong>Where 2</strong>
+
+    <button
+      id="navToggle"
+      class="nav-toggle"
+      type="button"
+      aria-controls="site-nav"
+      aria-expanded="false"
+    >
+      Menu
+    </button>
+  </header>
+
+  <div class="app">
+
+    <%- include('site-nav', { currentPage: 'resources' }) %>
+
+    <main id="main" class="main" tabindex="-1">
+
+      <a href="/resources">← Back to resources</a>
+
+      <div class="page-head">
+        <h1><%= resource.name %></h1>
+        <p>
+          <%= resource.category_name %> ·
+          <%= resource.building %>
+        </p>
+      </div>
+
+      <section class="panel">
+        <h2>Resource information</h2>
+
+        <p>
+          <strong>Category:</strong>
+          <%= resource.category_name %>
+        </p>
+
+        <p>
+          <strong>Building:</strong>
+          <%= resource.building %>
+        </p>
+
+        <p>
+          <strong>Floor:</strong>
+          <%= resource.floor || 'N/A' %>
+        </p>
+
+        <p>
+          <strong>Capacity:</strong>
+          <%= resource.capacity ?? 'N/A' %>
+        </p>
+
+        <p>
+          <strong>Features:</strong>
+          <%= resource.features || 'N/A' %>
+        </p>
+
+        <p>
+          <%= resource.description || 'No description available.' %>
+        </p>
+      </section>
+
+      <section class="panel" id="currentStatus" data-status="<%= status %>">
+        <h2>Estimated current status</h2>
+
+        <% if (score === null) { %>
+
+          <p><strong>Unknown</strong></p>
+          <p>No valid reports within the last two hours.</p>
+
+        <% } else { %>
+
+          <p>
+            <strong>
+              <%= status.charAt(0).toUpperCase() + status.slice(1) %>
+            </strong>
+          </p>
+
+          <p>Condition score: <%= score %>/100</p>
+
+          <p>
+            Based on <%= reports.length %> recent observation(s),
+            weighted by freshness and community votes.
+          </p>
+
+        <% } %>
+      </section>
+
+      <section class="panel" id="recentReports">
+        <h2>Recent observations</h2>
+
+        <% if (reports.length === 0) { %>
+
+          <p>No recent observations are available.</p>
+
+        <% } else { %>
+
+          <div class="grid cards">
+
+            <% reports.forEach(report => { %>
+
+              <article class="resource-card">
+                <h3><%= report.condition_name %></h3>
+
+                <p>
+                  <%= report.comment || 'No comment provided.' %>
+                </p>
+
+                <p>
+                  <strong>Reported by:</strong>
+                  <%= report.reporter_name %>
+                </p>
+
+                <p>
+                  <%= Math.floor(Number(report.age_minutes)) %>
+                  minute(s) ago
+                </p>
+
+                <p>
+                  <strong>Confirm:</strong> <%= report.confirms %>
+                  ·
+                  <strong>Dispute:</strong> <%= report.disputes %>
+                </p>
+              </article>
+
+            <% }); %>
+
+          </div>
+
+        <% } %>
+      </section>
+
+      <section class="panel">
+        <h2>Report a condition</h2>
+
+        <form
+          id="resourceReportForm"
+          data-resource-id="<%= resource.id %>"
+        >
+          <div class="field">
+            <label for="condition">
+              <%= resource.condition_label %>
+            </label>
+
+            <select id="condition" required>
+              <option value="">Choose a condition</option>
+
+              <% conditions.forEach(condition => { %>
+
+                <option value="<%= condition.id %>">
+                  <%= condition.label %>
+                </option>
+
+              <% }); %>
+
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="comment">Comment (optional)</label>
+
+            <textarea
+              id="comment"
+              maxlength="500"
+              rows="4"
+              placeholder="Describe the current condition..."
+            ></textarea>
+          </div>
+
+          <button id="submitReport" type="submit">
+            Submit report
+          </button>
+        </form>
+
+        <p id="reportMessage" role="status" aria-live="polite"></p>
+      </section>
+
+    </main>
+  </div>
+
+  <script src="/js/site-nav.js" defer></script>
+  <script src="/js/resource-details.js" defer></script>
+</body>
+</html>

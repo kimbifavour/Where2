@@ -1,0 +1,116 @@
+#mapHost.campus-map {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.25rem;
+  padding: 1.5rem;
+  margin: 1rem 0;
+  min-height: 280px;
+  align-content: center;
+  background: #edf2e8;
+  border: 1px solid #cbd5c0;
+  border-radius: 12px;
+}
+
+.campus-building {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 110px;
+  padding: 0.75rem;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  font: inherit;
+  cursor: pointer;
+  text-align: center;
+  overflow-wrap: anywhere;
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.08);
+}
+
+.campus-building[data-status="favorable"] {
+  background: #dff4ea;
+  color: #0b6b4b;
+  border-color: #1a9c7d;
+}
+
+.campus-building[data-status="moderate"] {
+  background: #fdebcb;
+  color: #8a520a;
+  border-color: #e3ae44;
+}
+
+.campus-building[data-status="unfavorable"] {
+  background: #fde1e4;
+  color: #a3303f;
+  border-color: #d0687a;
+}
+
+.campus-building[data-status="unknown"] {
+  background: #e4e9f0;
+  color: #4f5f74;
+  border-color: #a6b3c4;
+}
+
+.campus-building:hover {
+  filter: brightness(0.96);
+}
+
+.campus-building[aria-pressed="true"] {
+  outline: 3px solid #1b3350;
+  outline-offset: 3px;
+}
+
+.campus-building:focus-visible {
+  outline: 3px solid #f5a623;
+  outline-offset: 3px;
+}
+
+.building-name {
+  font-weight: 700;
+}
+
+.building-count,
+.building-status {
+  font-size: 0.8rem;
+}
+
+#clearBuilding {
+  width: 100%;
+  min-height: 44px;
+  padding: 0.75rem;
+  border: none;
+  border-radius: 8px;
+  background: #1f6296;
+  color: white;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#clearBuilding:disabled {
+  background: #dbe3ee;
+  color: #64748b;
+  cursor: not-allowed;
+}
+
+#clearBuilding:focus-visible {
+  outline: 3px solid #f5a623;
+  outline-offset: 3px;
+}
+
+#mapMessage {
+  font-size: 0.9rem;
+  color: #5d6c80;
+}
+
+@media (max-width: 680px) {
+  #mapHost.campus-map {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+    padding: 0.75rem;
+  }
+
+  .campus-building {
+    min-height: 100px;
+  }
+}
