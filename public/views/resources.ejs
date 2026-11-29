@@ -6,6 +6,7 @@
   <title>Resources · Where 2</title>
   <link rel="stylesheet" href="../css/resources.css">
   <link rel="stylesheet" href="../css/styles.css">
+  <link rel="stylesheet" href="/css/campus-map.css">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -30,18 +31,48 @@
       </div>
 
       <section class="map-layout" aria-label="Interactive campus map">
+
         <div class="panel">
           <h2>Campus map</h2>
 
-          <ul class="map-legend" aria-label="Map colors">
-            <li class="fav"><i></i>Mostly favorable</li>
-            <li class="mod"><i></i>Moderate</li>
-            <li class="unf"><i></i>Unfavorable</li>
-            <li class="unk"><i></i>Unknown</li>
-          </ul>
+          <p class="small muted">
+            Select a building to explore its resources.
+            Building positions are schematic.
+          </p>
+
+        <div
+          id="mapHost"
+          class="campus-map"
+          role="group"
+          aria-label="Campus buildings"
+        >
+          <p>Loading campus buildings...</p>
         </div>
-        <div class="panel building-panel" id="buildingPanel" aria-live="polite"></div>
-      </section>
+
+        <ul class="map-legend" aria-label="Map colors">
+          <li class="fav"><i></i>Favorable</li>
+          <li class="mod"><i></i>Moderate</li>
+          <li class="unf"><i></i>Unfavorable</li>
+          <li class="unk"><i></i>Unknown</li>
+        </ul>
+
+          <p id="mapMessage" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="panel building-panel">
+
+          <div id="buildingPanel" aria-live="polite">
+            <h3>Explore campus</h3>
+            <p>Select a building to view its information.</p>
+          </div>
+
+          <button id="clearBuilding" type="button" disabled>
+            Show all buildings
+          </button>
+
+        </div>
+
+</section>
 
       <form class="filters" id="filters" role="search" autocomplete="off">
         <div class="field">

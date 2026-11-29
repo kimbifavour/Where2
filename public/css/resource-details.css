@@ -1,0 +1,74 @@
+.main > .panel + .panel {
+  margin-top: 1.25rem;
+}
+
+.main {
+  overflow-wrap: anywhere;
+}
+
+#currentStatus {
+  border-left: 5px solid #a6b3c4;
+}
+
+#currentStatus[data-status="favorable"] {
+  border-left-color: #1a9c7d;
+}
+
+#currentStatus[data-status="moderate"] {
+  border-left-color: #e3ae44;
+}
+
+#currentStatus[data-status="unfavorable"] {
+  border-left-color: #d0687a;
+}
+
+#resourceReportForm {
+  display: grid;
+  gap: 1rem;
+}
+
+#resourceReportForm textarea {
+  width: 100%;
+  padding: 0.75rem;
+  border: 1px solid #bcccdc;
+  border-radius: 8px;
+  font: inherit;
+  resize: vertical;
+}
+
+#submitReport {
+  min-height: 44px;
+  padding: 0.75rem 1rem;
+  border: none;
+  border-radius: 8px;
+  background: #1f6296;
+  color: white;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#submitReport:hover:not(:disabled) {
+  background: #1b3350;
+}
+
+#submitReport:disabled {
+  background: #dbe3ee;
+  color: #64748b;
+  cursor: not-allowed;
+}
+
+#submitReport:focus-visible {
+  outline: 3px solid #f5a623;
+  outline-offset: 3px;
+}
+
+#reportMessage {
+  color: #5d6c80;
+  font-weight: 500;
+}
+
+@media (max-width: 680px) {
+  #recentReports .grid.cards {
+    grid-template-columns: 1fr;
+  }
+}
