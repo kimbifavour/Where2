@@ -28,12 +28,12 @@ CREATE TABLE categories (
 CREATE TABLE condition_options (
   id           SMALLINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   category_id  TINYINT UNSIGNED NOT NULL,
-  code         VARCHAR(30)  NOT NULL,                -- e.g. 'quiet'
-  label        VARCHAR(60)  NOT NULL,                -- e.g. 'Quiet'
-  score        TINYINT UNSIGNED NOT NULL,            -- 0..100
+  code         VARCHAR(30)  NOT NULL,                
+  label        VARCHAR(60)  NOT NULL,               
+  score        TINYINT UNSIGNED NOT NULL,            
   sort_order   TINYINT UNSIGNED NOT NULL DEFAULT 0,
   CONSTRAINT uq_condition_per_category UNIQUE (category_id, code),
-  -- lets reports reference (condition, category) together, see reports table
+ 
   CONSTRAINT uq_condition_id_category  UNIQUE (id, category_id),
   CONSTRAINT chk_condition_score CHECK (score <= 100),
   CONSTRAINT fk_condition_category FOREIGN KEY (category_id)
@@ -52,7 +52,7 @@ CREATE TABLE resources (
   description  TEXT         NULL,
   capacity     SMALLINT UNSIGNED NULL,             
   features     VARCHAR(255) NULL,                    
-  is_active    BOOLEAN NOT NULL DEFAULT TRUE,        -- admins deactivate instead of deleting
+  is_active    BOOLEAN NOT NULL DEFAULT TRUE,        
   created_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT uq_resource_name UNIQUE (name),
@@ -105,6 +105,28 @@ CREATE TABLE report_votes (
   CONSTRAINT fk_vote_report FOREIGN KEY (report_id)
     REFERENCES reports(id) ON DELETE CASCADE,
   INDEX idx_votes_report (report_id, vote)
+) ENGINE=InnoDB;
+
+
+--  ADMIN REQUESTS  (users ask for admin access; an existing admin approves or denies)
+
+CREATE TABLE admin_requests (
+  id           INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id      INT UNSIGNED NOT NULL,
+  reason       VARCHAR(500) NULL,
+  status       ENUM('pending','approved','denied') NOT NULL DEFAULT 'pending',
+  created_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  reviewed_by  INT UNSIGNED NULL,
+  reviewed_at  TIMESTAMP NULL,
+  -- NULL unless pending, so the unique key allows only one pending request per user
+  pending_user_id INT UNSIGNED GENERATED ALWAYS AS (IF(status = 'pending', user_id, NULL)) STORED,
+  CONSTRAINT uq_admin_request_one_pending UNIQUE (pending_user_id),
+  CONSTRAINT fk_admin_request_user FOREIGN KEY (user_id)
+    REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_admin_request_reviewer FOREIGN KEY (reviewed_by)
+    REFERENCES users(id) ON DELETE SET NULL,
+  INDEX idx_admin_requests_status (status, created_at),
+  INDEX idx_admin_requests_user (user_id, created_at)
 ) ENGINE=InnoDB;
 
 

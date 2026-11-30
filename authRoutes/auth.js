@@ -11,6 +11,18 @@ function redirectWithError(req, res, errorCode, page = '/login') {
   return null;
 }
 
+// Starts a brand-new session for the signed-in user, discarding whatever
+// account (if any) was signed in before in this browser.
+function startUserSession(req, user) {
+  return new Promise((resolve, reject) => {
+    req.session.regenerate((error) => {
+      if (error) return reject(error);
+      req.session.user = user;
+      return resolve();
+    });
+  });
+}
+
 function ensureSessionUser(req, res, next) {
   if (!req.session || !req.session.user) {
     return res.status(401).json({ ok: false, message: 'Unauthorized' });
@@ -51,12 +63,12 @@ router.post('/register', async (req, res) => {
       [name, email, passwordHash, 'user']
     );
 
-    req.session.user = {
+    await startUserSession(req, {
       id: result.insertId,
       name,
       email,
       role: 'user',
-    };
+    });
 
     if (req.accepts('html')) {
       return res.redirect('/resources');
@@ -105,12 +117,12 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ ok: false, message: 'Invalid email or password.' });
     }
 
-    req.session.user = {
+    await startUserSession(req, {
       id: user.id,
       name: user.name,
       email: user.email,
       role: user.role,
-    };
+    });
 
     if (req.accepts('html')) {
       return res.redirect('/resources');

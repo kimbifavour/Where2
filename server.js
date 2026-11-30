@@ -4,6 +4,7 @@ const path = require('path');
 const dotenv = require('dotenv');
 const authRoutes = require('./authRoutes/auth');
 const { testConnection, query, pool } = require('./db/database');
+const adminRequests = require('./db/adminRequests');
 
 dotenv.config();
 
@@ -996,9 +997,9 @@ app.post('/api/reports', requireSession, async (req, res) => {
 });
 
 function renderAuthPage(res, req, page, title) {
-  if (req.session.user) {
-    return res.redirect('/resources');
-  }
+  // Show the page even when someone is already signed in, so you can switch
+  // accounts. Previously this silently redirected, leaving the old account
+  // (e.g. an admin) signed in while it looked like a different user.
 
   const messages = {
     'missing-registration-fields': 'Please fill in your name, email, and password.',
@@ -1010,7 +1011,12 @@ function renderAuthPage(res, req, page, title) {
     'login-unavailable': 'We could not log you in right now. Please try again.',
   };
 
-  const message = messages[req.query.error] || '';
+  const current = req.session.user;
+  const signedInNotice = current
+    ? `You are currently signed in as ${current.name}${current.role === 'admin' ? ' (admin)' : ''}. ${
+      page === 'register' ? 'Creating an account' : 'Signing in'} here will sign them out and switch accounts.`
+    : '';
+  const message = messages[req.query.error] || signedInNotice;
   res.render(page, { title, message });
 }
 
@@ -1151,12 +1157,94 @@ app.get('/recommendations', (req, res) => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// Admin access requests
+// A regular user can ask for admin access from their profile; an existing
+// admin approves or denies it on the admin page. One pending request per user.
+// Storage lives in db/adminRequests.js (JSON file, or the optional
+// admin_requests table if it exists); no schema change is required.
+// ---------------------------------------------------------------------------
+
+const ADMIN_REQUEST_MESSAGES = {
+  sent: { tone: 'success', text: 'Your request was sent. An administrator will review it.' },
+  pending: { tone: 'info', text: 'You already have a request waiting for review.' },
+  'already-admin': { tone: 'info', text: 'You already have admin access.' },
+  'reason-too-long': { tone: 'error', text: 'Please keep your reason to 500 characters or fewer.' },
+  unavailable: { tone: 'error', text: 'Admin requests are not available right now. Please try again later.' },
+};
+
+function formatShortDate(value) {
+  const date = value ? new Date(value) : null;
+  return date && !Number.isNaN(date.getTime())
+    ? date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+    : null;
+}
+
+// Refreshes the session role from the database (so an approval shows up
+// without logging out) and loads the user's most recent admin request.
+async function loadAdminRequestState(sessionUser) {
+  const state = { available: true, latest: null };
+  try {
+    const [[row]] = await query('SELECT role FROM users WHERE id = ?', [sessionUser.id]);
+    if (row) sessionUser.role = row.role;
+  } catch (error) {
+    console.warn('Role refresh failed:', error.message);
+  }
+
+  try {
+    const latest = await adminRequests.latestForUser(sessionUser.id);
+    state.latest = latest && {
+      status: latest.status,
+      reason: latest.reason,
+      created_date: formatShortDate(latest.created_at),
+      reviewed_date: formatShortDate(latest.reviewed_at),
+    };
+  } catch (error) {
+    console.warn('Admin request lookup failed:', error.message);
+    state.available = false;
+  }
+  return state;
+}
+
+app.post('/profile/admin-request', async (req, res) => {
+  const wantsJson = !req.accepts('html');
+  const finish = (code, status = 200) => (wantsJson
+    ? res.status(status).json({ ok: status < 400, code, message: ADMIN_REQUEST_MESSAGES[code].text })
+    : res.redirect(`/profile?adminRequest=${code}#admin-access`));
+
+  const sessionUser = req.session && req.session.user;
+  if (!sessionUser) {
+    return wantsJson
+      ? res.status(401).json({ ok: false, message: 'Please sign in to continue.' })
+      : res.redirect('/login');
+  }
+
+  const reason = String((req.body || {}).reason || '').trim();
+  if (reason.length > 500) return finish('reason-too-long', 400);
+
+  try {
+    const [[row]] = await query('SELECT role FROM users WHERE id = ?', [sessionUser.id]);
+    if (!row) return finish('unavailable', 404);
+    sessionUser.role = row.role;
+    if (row.role === 'admin') return finish('already-admin', 400);
+
+    await adminRequests.create(sessionUser.id, reason);
+    return finish('sent', 201);
+  } catch (error) {
+    if (error instanceof adminRequests.PendingRequestError) return finish('pending', 409);
+    console.error('Admin request error:', error);
+    return finish('unavailable', 500);
+  }
+});
+
 app.get('/profile', async (req, res) => {
   if (!req.session.user) {
     return res.redirect('/login');
   }
 
   const user = req.session.user;
+  const adminRequest = await loadAdminRequestState(user);
+  adminRequest.flash = ADMIN_REQUEST_MESSAGES[req.query.adminRequest] || null;
 
   try {
     const [[stats]] = await query(`
@@ -1213,6 +1301,7 @@ app.get('/profile', async (req, res) => {
     res.render('profile', {
       title: 'My profile',
       user,
+      adminRequest,
       stats,
       reports,
       votes,
@@ -1225,6 +1314,7 @@ app.get('/profile', async (req, res) => {
     res.render('profile', {
       title: 'My profile',
       user,
+      adminRequest,
       stats: null,
       reports: [],
       votes: [],
@@ -1332,6 +1422,17 @@ app.get('/api/admin/overview', requireAdminApi, async (req, res) => {
 
     const [categories] = await query('SELECT id, name FROM categories ORDER BY name ASC');
 
+    // Kept separate so the rest of the page still loads if request storage fails.
+    let pendingRequests = [];
+    let adminRequestsAvailable = true;
+    try {
+      pendingRequests = await adminRequests.listPending();
+    } catch (error) {
+      console.warn('Admin requests unavailable:', error.message);
+      adminRequestsAvailable = false;
+    }
+    stats.pending_requests = pendingRequests.length;
+
     res.json({
       ok: true,
       currentUserId: req.session.user.id,
@@ -1349,10 +1450,32 @@ app.get('/api/admin/overview', requireAdminApi, async (req, res) => {
         report_count: Number(r.report_count || 0),
       })),
       categories,
+      adminRequests: pendingRequests,
+      adminRequestsAvailable,
     });
   } catch (error) {
     console.error('Admin overview error:', error);
     res.status(500).json({ ok: false, message: 'Could not load admin data.' });
+  }
+});
+
+app.patch('/api/admin/admin-requests/:requestId', requireAdminApi, async (req, res) => {
+  const requestId = Number(req.params.requestId);
+  const decision = String((req.body || {}).decision || '');
+
+  if (!Number.isInteger(requestId) || requestId <= 0 || !['approve', 'deny'].includes(decision)) {
+    return res.status(400).json({ ok: false, message: 'Choose a valid request and decision.' });
+  }
+
+  try {
+    const request = await adminRequests.review(requestId, decision, req.session.user.id);
+    if (!request) {
+      return res.status(404).json({ ok: false, message: 'That request was not found or has already been reviewed.' });
+    }
+    res.json({ ok: true, message: decision === 'approve' ? 'Request approved. The user is now an admin.' : 'Request denied.' });
+  } catch (error) {
+    console.error('Admin request review error:', error);
+    res.status(500).json({ ok: false, message: 'Could not review the request.' });
   }
 });
 
@@ -1372,6 +1495,11 @@ app.patch('/api/admin/users/:userId/role', requireAdminApi, async (req, res) => 
     const [result] = await query('UPDATE users SET role = ? WHERE id = ?', [role, userId]);
     if (!result.affectedRows) {
       return res.status(404).json({ ok: false, message: 'User not found.' });
+    }
+    if (role === 'admin') {
+      // Promoting directly also closes any request the user had waiting.
+      await adminRequests.closePendingForUser(userId, req.session.user.id)
+        .catch((error) => console.warn('Could not close pending admin request:', error.message));
     }
     res.json({ ok: true, message: role === 'admin' ? 'User promoted to admin.' : 'Admin access removed.' });
   } catch (error) {

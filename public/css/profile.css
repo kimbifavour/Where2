@@ -45,3 +45,38 @@
     grid-template-columns: 1fr;
   }
 }
+.admin-access .muted { color: var(--muted); }
+
+.admin-access-flash {
+  padding: 0.6rem 0.8rem;
+  border-radius: var(--radius);
+  background: var(--unk-bg);
+  color: var(--unk);
+}
+.admin-access-flash.success { background: var(--fav-bg); color: var(--fav); }
+.admin-access-flash.error { background: var(--unf-bg); color: var(--unf); }
+
+.admin-access-form {
+  display: grid;
+  gap: 0.5rem;
+  max-width: 520px;
+}
+.admin-access-form textarea {
+  font: inherit;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  resize: vertical;
+}
+.admin-access-form button {
+  justify-self: start;
+  padding: 0.55rem 1rem;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--blue);
+  color: #fff;
+  font-weight: 700;
+  cursor: pointer;
+}
+.admin-access-form button:hover { background: var(--blue-dark); }
+.admin-access-form button:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }

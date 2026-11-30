@@ -3,6 +3,7 @@ const statsEl = document.querySelector('#admin-stats');
 const usersBody = document.querySelector('#users-body');
 const reportsBody = document.querySelector('#reports-body');
 const resourcesBody = document.querySelector('#resources-body');
+const requestsBody = document.querySelector('#requests-body');
 
 function setMessage(text, tone = 'info') {
   messageEl.textContent = text;
@@ -31,6 +32,7 @@ function emptyRow(columns, text) {
 
 function renderStats(stats) {
   const tiles = [
+    ['Pending requests', stats.pending_requests ?? 0],
     ['Users', stats.total_users],
     ['Admins', stats.total_admins],
     ['Reports', stats.total_reports],
@@ -41,6 +43,28 @@ function renderStats(stats) {
   statsEl.innerHTML = tiles.map(([label, value]) => `
     <div class="admin-stat"><span class="admin-stat-value">${value}</span><span class="admin-stat-label">${label}</span></div>
   `).join('');
+}
+
+function renderAdminRequests(requests, available) {
+  if (!available) {
+    requestsBody.innerHTML = emptyRow(5, 'Admin requests could not be loaded. Check the server log.');
+    return;
+  }
+  if (!requests.length) {
+    requestsBody.innerHTML = emptyRow(5, 'No requests waiting for review.');
+    return;
+  }
+  requestsBody.innerHTML = requests.map((r) => `
+    <tr>
+      <td>${escapeHtml(r.name)}</td>
+      <td>${escapeHtml(r.email)}</td>
+      <td class="admin-comment">${escapeHtml(r.reason || '—')}</td>
+      <td>${escapeHtml(formatDate(r.created_at))}</td>
+      <td class="admin-actions">
+        <button type="button" class="admin-button primary" data-action="request" data-id="${r.id}" data-decision="approve" data-name="${escapeHtml(r.name)}">Approve</button>
+        <button type="button" class="admin-button danger" data-action="request" data-id="${r.id}" data-decision="deny" data-name="${escapeHtml(r.name)}">Deny</button>
+      </td>
+    </tr>`).join('');
 }
 
 function renderUsers(users, currentUserId) {
@@ -195,6 +219,7 @@ async function loadOverview() {
     if (!response.ok || !data.ok) throw new Error(data.message || 'Could not load admin data.');
 
     renderStats(data.stats);
+    renderAdminRequests(data.adminRequests || [], data.adminRequestsAvailable !== false);
     renderUsers(data.users, data.currentUserId);
     renderReports(data.reports);
     renderCategoryOptions(data.categories || []);
@@ -211,6 +236,9 @@ function requestFor(button) {
   }
   if (action === 'report') {
     return { url: `/api/admin/reports/${id}/visibility`, body: { hidden: button.dataset.hidden === 'true' } };
+  }
+  if (action === 'request') {
+    return { url: `/api/admin/admin-requests/${id}`, body: { decision: button.dataset.decision } };
   }
   if (action === 'resource') {
     return { url: `/api/admin/resources/${id}/active`, body: { active: button.dataset.active === 'true' } };
@@ -233,6 +261,11 @@ document.querySelector('#main').addEventListener('click', async (event) => {
 
   if (button.dataset.action === 'role' && button.dataset.role === 'admin'
       && !window.confirm('Give this user full admin access?')) {
+    return;
+  }
+
+  if (button.dataset.action === 'request' && button.dataset.decision === 'approve'
+      && !window.confirm(`Give ${button.dataset.name} full admin access?`)) {
     return;
   }
 

@@ -45,6 +45,35 @@
           <%= user.role === 'admin' ? 'Administrator' : 'Student' %>
         </p>
       </section>
+
+      <section class="panel admin-access" id="admin-access" aria-labelledby="admin-access-heading">
+        <h2 id="admin-access-heading">Admin access</h2>
+
+        <% if (adminRequest && adminRequest.flash) { %>
+          <p class="admin-access-flash <%= adminRequest.flash.tone %>" role="status"><%= adminRequest.flash.text %></p>
+        <% } %>
+
+        <% const latest = adminRequest && adminRequest.latest; %>
+        <% if (user.role === 'admin') { %>
+          <p>You are an administrator. <a href="/admin">Open the admin page</a>.</p>
+        <% } else if (!adminRequest || !adminRequest.available) { %>
+          <p>Admin requests are not available right now.</p>
+        <% } else if (latest && latest.status === 'pending') { %>
+          <p><strong>Request pending.</strong> You asked for admin access on <%= latest.created_date %>. An administrator will review it.</p>
+          <% if (latest.reason) { %><p class="muted">Your reason: <%= latest.reason %></p><% } %>
+        <% } else { %>
+          <% if (latest && latest.status === 'denied') { %>
+            <p>Your last request was declined<%= latest.reviewed_date ? ` on ${latest.reviewed_date}` : '' %>. You can ask again below.</p>
+          <% } else { %>
+            <p>Administrators can manage resources, moderate reports and manage users. If you need this access, send a request to the current administrators.</p>
+          <% } %>
+          <form method="post" action="/profile/admin-request" class="admin-access-form">
+            <label for="admin-reason">Why do you need admin access? <span class="muted">(optional)</span></label>
+            <textarea id="admin-reason" name="reason" rows="3" maxlength="500"></textarea>
+            <button type="submit">Request admin access</button>
+          </form>
+        <% } %>
+      </section>
       <% if (activityError) { %>
 
   <section class="panel">
